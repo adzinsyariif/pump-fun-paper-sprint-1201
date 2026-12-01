@@ -1,16 +1,16 @@
-// Runner-capture strategy for the pump.fun bonding-curve replay (agent-fun/replay/v2).
+// Late-curve climber strategy for the pump.fun bonding-curve replay (agent-fun/replay/v2).
 //
-// Idea: most pump.fun coins die, a few run 5-15x and some graduate. This bot spends tiny
-// "scout" stakes on coins that show early, broad-based buying (net SOL inflow from several
-// distinct wallets, the creator not selling, price not yet extended), then pyramids into the
-// rare coin that keeps rising, so winners carry real size while losers cost one scout stake.
-// Exits are mechanical: a stop against cost, a trailing stop from the peak liquidation value
-// once a position is meaningfully up, a time stop for positions that go nowhere, and an
-// immediate exit when the creator sells or a large sell hits the coin.
+// Idea: most pump.fun coins die young, but a coin whose real SOL reserve has already
+// climbed into the 33-40 SOL range with net SOL still flowing in has real demand behind
+// it, and the remaining climb to graduation (85 SOL) is where the money is. This bot buys
+// that crossing, pyramids into strength in small steps up to a per-coin stake cap, and
+// sells into the climb when the reserve reaches 80 SOL (or the replay closes the position
+// at graduation). Losers are cut by a tight stop against cost, so the many small losses
+// stay small while the few climbers carry size.
 //
-// A pacing probe keeps the run inside the guardrails (at least 20 coins with a round trip of
-// at least 0.01 SOL): if the bot's own traded-coin count lags a block-time pace, it buys a
-// small amount of a liquid coin and sells it as soon as the buy lands.
+// A pacing probe keeps the run inside the guardrails (at least 20 coins with a round trip
+// of at least 0.01 SOL): if the bot's own traded-coin count lags a block-time pace, it
+// buys a small amount of a liquid coin and sells it as soon as the buy lands.
 //
 // Deterministic: no clock, no randomness, no I/O. Iteration is over insertion-ordered maps
 // fed by the batch stream, so the two graded executions agree byte for byte.
@@ -87,41 +87,45 @@ export interface Params {
   bankHalfAt: number;
 }
 
+// Tuned on the kit's dev window with tools/sweep.ts (staged sweeps over the entry window,
+// stake sizing, exits and flow filters), preferring flat regions over single best cells:
+// the 33-40 SOL entry window, 0.15 SOL adds to a 2 SOL stake, an 8% stop and an exit at
+// 80 SOL of real reserve were each broadly positive across their neighbouring settings.
 export const DEFAULT_PARAMS: Params = {
   minAgeSlots: 0,
-  maxAgeSlots: 120,
-  minRealSol: 1,
+  maxAgeSlots: 10_000_000,
+  minRealSol: 33,
   maxRealSol: 40,
   flowWindowSlots: 40,
   minNetFlowSol: 0.5,
-  minBuyers: 4,
-  maxSellRatio: 0.5,
-  maxRunup: 3,
-  skipDevSold: true,
-  initialSol: 0.04,
-  addSol: 0.08,
-  maxStakeSol: 1.2,
-  addStep: 0.05,
+  minBuyers: 0,
+  maxSellRatio: 1000,
+  maxRunup: 1_000_000,
+  skipDevSold: false,
+  initialSol: 0.5,
+  addSol: 0.15,
+  maxStakeSol: 2,
+  addStep: 0,
   addMinFlowSol: 0,
   minBuySol: 0.012,
   buySlipBps: 2000,
-  stopLoss: 0.25,
-  trailArm: 0.3,
-  trailDrop: 0.35,
-  maxHoldSlots: 600,
-  holdIfUp: 0.2,
-  exitOnDevSell: true,
+  stopLoss: 0.08,
+  trailArm: 10,
+  trailDrop: 0.5,
+  maxHoldSlots: 5000,
+  holdIfUp: 0,
+  exitOnDevSell: false,
   bigSellSol: 0,
   fadeWindowSlots: 20,
   fadeFlowSol: 0,
-  cooldownSlots: 300,
-  maxEntriesPerCoin: 2,
-  maxMainPositions: 4,
-  maxExposureSol: 5,
+  cooldownSlots: 0,
+  maxEntriesPerCoin: 1,
+  maxMainPositions: 5,
+  maxExposureSol: 10,
   targetCoins: 26,
   paceSecs: 21600,
   probeSol: 0.02,
-  exitRealSol: 0,
+  exitRealSol: 80,
   addMaxRealSol: 0,
   bankHalfAt: 0,
 };
@@ -338,9 +342,12 @@ export function createStrategy(p: Params = DEFAULT_PARAMS): Bot {
         if (h === undefined) {
           if (slotsLeft <= 0 || mainLeft <= 0) continue;
           if (c.entries >= p.maxEntriesPerCoin || now - c.lastExitSlot < p.cooldownSlots) continue;
-          if (c.createdSlot === null) continue;
-          const age = now - c.createdSlot;
-          if (age < p.minAgeSlots || age > p.maxAgeSlots) continue;
+          // A coin first seen through a trade (created before the window) has no create
+          // slot; its age is unknown, so the age window does not apply to it.
+          if (c.createdSlot !== null) {
+            const age = now - c.createdSlot;
+            if (age < p.minAgeSlots || age > p.maxAgeSlots) continue;
+          }
           if (realSol < p.minRealSol || realSol > p.maxRealSol) continue;
           if (p.skipDevSold && c.devSold) continue;
           if (c.createPrice > 0 && price > c.createPrice * p.maxRunup) continue;
